@@ -476,9 +476,9 @@ accent-color='purple'
 clock-show-seconds=true
 clock-show-weekday=true
 color-scheme='prefer-dark'
-cursor-theme='McMojave-Cursors'
-gtk-theme='Mojave-Dark'
-icon-theme='kora'
+cursor-theme='ciemny'
+gtk-theme='ciemny'
+icon-theme='spox'
 toolkit-accessibility=false
 
 [org/gnome/desktop/wm/preferences]
