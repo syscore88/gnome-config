@@ -73,7 +73,7 @@ cleanup_on_exit() {
     local do_reboot=0
     [ "$exit_code" -eq 0 ] && [ "${DO_REBOOT:-0}" = "1" ] && do_reboot=1
     if [ "${SUDO_READY:-0}" = "1" ]; then
-        sudo sh -c 'rm -f "$1" "$2"; systemctl try-restart polkit 2>/dev/null || true; if [ "$3" = 1 ]; then systemctl reboot 2>/dev/null || reboot; fi' _ \
+        sudo sh -c 'rm -f "$1" "$2"; systemctl try-restart polkit 2>/dev/null || true; if [ "$3" = 1 ]; then sync; systemctl reboot 2>/dev/null || reboot; fi' _ \
             "${RUN0_NOPASSWD_FILE:-/etc/polkit-1/rules.d/51-run0-nopasswd.rules}" \
             "/etc/sudoers.d/99-temp-installer" \
             "$do_reboot" || true
@@ -288,21 +288,25 @@ install_gnome_packages() {
 
     if [[ "$OS_LIKE" == *"ubuntu"* || "$OS_LIKE" == *"debian"* ]]; then
         sudo apt-get update -yq || true
-        for pkg in gnome-tweaks gnome-shell-extension-prefs gnome-shell-extensions dconf-cli pipx; do
+        for pkg in gnome-tweaks gnome-shell-extension-prefs gnome-shell-extension-manager gnome-shell-extensions dconf-cli dconf-gsettings-backend pipx; do
             sudo apt-get install -yq "$pkg" || FAILED_PACKAGES+=("$pkg")
         done
         if [[ "$need_gresource" -eq 1 ]]; then
             sudo apt-get install -yq libglib2.0-bin libglib2.0-dev-bin || true
         fi
     elif [[ "$OS_LIKE" == *"fedora"* ]]; then
-        for pkg in gnome-tweaks gnome-extensions-app dconf pipx; do
+        for pkg in gnome-tweaks gnome-extensions-app dconf pipx flatpak; do
             sudo dnf install -yq "$pkg" || FAILED_PACKAGES+=("$pkg")
         done
+        if command -v flatpak >/dev/null 2>&1; then
+            sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo || true
+            sudo flatpak install -y --noninteractive flathub com.mattjakeman.ExtensionManager || FAILED_PACKAGES+=("com.mattjakeman.ExtensionManager")
+        fi
         if [[ "$need_gresource" -eq 1 ]]; then
             sudo dnf install -yq glib2-devel || true
         fi
     elif [[ "$OS_LIKE" == *"arch"* ]]; then
-        for pkg in gnome-tweaks gnome-shell-extensions dconf python-pipx; do
+        for pkg in gnome-tweaks gnome-shell-extensions extension-manager dconf python-pipx; do
             sudo pacman -S --noconfirm --needed "$pkg" || FAILED_PACKAGES+=("$pkg")
         done
         if [[ "$need_gresource" -eq 1 ]]; then
@@ -312,6 +316,17 @@ install_gnome_packages() {
         for pkg in gnome-tweaks gnome-shell-extensions-common dconf; do
             sudo zypper -nq install -y "$pkg" || FAILED_PACKAGES+=("$pkg")
         done
+        if ! sudo zypper -nq install -y extension-manager 2>/dev/null; then
+            if ! sudo zypper -nq install -y gnome-extensions 2>/dev/null; then
+                sudo zypper -nq install -y flatpak 2>/dev/null || true
+                if command -v flatpak >/dev/null 2>&1; then
+                    sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo || true
+                    sudo flatpak install -y --noninteractive flathub com.mattjakeman.ExtensionManager || FAILED_PACKAGES+=("extension-manager")
+                else
+                    FAILED_PACKAGES+=("extension-manager")
+                fi
+            fi
+        fi
         if ! command -v pipx >/dev/null 2>&1; then
             sudo zypper -nq install -y python3-pipx 2>/dev/null \
                 || sudo zypper -nq install -y pipx 2>/dev/null \
@@ -322,16 +337,16 @@ install_gnome_packages() {
         fi
     elif [[ "$OS_LIKE" == *"void"* ]]; then
         sudo xbps-install -Suy xbps || true
-        for pkg in dbus elogind NetworkManager pulseaudio-utils rtkit mesa-dri xorg-server-xwayland gdm gnome gnome-tweaks gnome-shell-extensions dconf python3-pipx; do
+        for pkg in dbus elogind NetworkManager pulseaudio-utils rtkit mesa-dri xorg-server-xwayland gdm gnome gnome-tweaks gnome-shell-extensions extension-manager dconf python3-pipx; do
             sudo xbps-install -y "$pkg" || FAILED_PACKAGES+=("$pkg")
         done
         if [[ "$need_gresource" -eq 1 ]]; then
             sudo xbps-install -y glib-devel || true
         fi
     else
-        log_warn "Nierozpoznana dystrybucja ($OS) - pomijam instalację pakietów GNOME. Zainstaluj ręcznie: gnome-tweaks, gnome-shell-extensions, dconf-cli/dconf, pipx." \
-                 "Unrecognized distribution ($OS) - skipping GNOME package installation. Install manually: gnome-tweaks, gnome-shell-extensions, dconf-cli/dconf, pipx."
-        FAILED_PACKAGES+=(gnome-tweaks gnome-shell-extensions dconf pipx)
+        log_warn "Nierozpoznana dystrybucja ($OS) - pomijam instalację pakietów GNOME. Zainstaluj ręcznie: gnome-tweaks, gnome-shell-extensions, extension-manager, dconf-cli/dconf, pipx." \
+                 "Unrecognized distribution ($OS) - skipping GNOME package installation. Install manually: gnome-tweaks, gnome-shell-extensions, extension-manager, dconf-cli/dconf, pipx."
+        FAILED_PACKAGES+=(gnome-tweaks gnome-shell-extensions extension-manager dconf pipx)
     fi
 }
 
@@ -340,6 +355,7 @@ disable_packagekit
 show_progress 1 $TOTAL_STEPS "$MSG_INSTALL"
 
 install_gnome_packages
+hash -r
 show_progress 2 $TOTAL_STEPS "$MSG_INSTALL"
 
 restore_packagekit
@@ -369,6 +385,11 @@ chmod 644 "$wallpaper_PATH" 2>/dev/null || true
 
 show_progress 3 $TOTAL_STEPS "$MSG_OPTIMIZE"
 
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u "$CURRENT_USER" 2>/dev/null || id -u)}"
+if [[ -d "$RUNTIME_DIR" ]]; then
+    export XDG_RUNTIME_DIR="$RUNTIME_DIR"
+fi
+
 if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
     SESSION_PID=$(pgrep -u "$CURRENT_USER" -f 'gnome-session' | head -n 1 || true)
     if [[ -n "$SESSION_PID" ]]; then
@@ -377,7 +398,6 @@ if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
     fi
 fi
 if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
-    RUNTIME_DIR="/run/user/$(id -u "$CURRENT_USER" 2>/dev/null || id -u)"
     if [[ -S "$RUNTIME_DIR/bus" ]]; then
         export DBUS_SESSION_BUS_ADDRESS="unix:path=$RUNTIME_DIR/bus"
     fi
@@ -459,16 +479,40 @@ else
     ENABLED_EXTENSIONS_DCONF="@as []"
 fi
 
-if command -v dconf &>/dev/null; then
+load_dconf_file() {
+    local dump_file="$1"
     mkdir -p "$HOME/.config/dconf"
+    if [[ ! -w "$HOME/.config/dconf" ]] || { [[ -e "$HOME/.config/dconf/user" ]] && [[ ! -w "$HOME/.config/dconf/user" ]]; }; then
+        sudo chown -R "$CURRENT_USER:$(id -gn "$CURRENT_USER")" "$HOME/.config/dconf" 2>/dev/null || true
+    fi
+    if ${DBUS_WRAP[@]+"${DBUS_WRAP[@]}"} dconf load / < "$dump_file"; then
+        sync 2>/dev/null || true
+        return 0
+    fi
+    if command -v dbus-run-session >/dev/null 2>&1; then
+        if env -u DBUS_SESSION_BUS_ADDRESS dbus-run-session -- dconf load / < "$dump_file"; then
+            sync 2>/dev/null || true
+            return 0
+        fi
+    fi
+    return 1
+}
 
-    sed -e "s|__ENABLED_EXTENSIONS__|${ENABLED_EXTENSIONS_DCONF}|g" <<'DCONF_EOF' | ${DBUS_WRAP[@]+"${DBUS_WRAP[@]}"} dconf load / || true
+if command -v dconf &>/dev/null; then
+    shopt -u patsub_replacement 2>/dev/null || true
+    DCONF_TMP="$(mktemp)"
+    DCONF_CONTENT="$(cat <<'DCONF_EOF'
 [org/gnome/Ptyxis/Profiles/979e3c3bcf05a3fa49ec466f6a5d0ca7]
 bold-is-bright=true
 palette='xterm'
 
 [org/gnome/TextEditor]
 restore-session=false
+
+[org/gnome/desktop/background]
+picture-options='zoom'
+picture-uri='file://__WALLPAPER_PATH__'
+picture-uri-dark='file://__WALLPAPER_PATH__'
 
 [org/gnome/desktop/calendar]
 show-weekdate=true
@@ -480,7 +524,7 @@ clock-show-seconds=true
 clock-show-weekday=true
 color-scheme='prefer-dark'
 cursor-theme='ciemny'
-gtk-theme='ciemny
+gtk-theme='ciemny'
 icon-theme='spox'
 toolkit-accessibility=false
 
@@ -491,6 +535,7 @@ button-layout='appmenu:minimize,maximize,close'
 disable-user-extensions=false
 disabled-extensions=['ubuntu-dock@ubuntu.com', 'ubuntu-appindicators@ubuntu.com']
 enabled-extensions=__ENABLED_EXTENSIONS__
+favorite-apps=['org.gnome.Nautilus.desktop']
 
 [org/gnome/shell/extensions/appindicator]
 icon-brightness=0.0
@@ -650,6 +695,14 @@ show-extensions-notice=false
 show-hidden=true
 sort-directories-first=true
 DCONF_EOF
+    )"
+    DCONF_CONTENT="${DCONF_CONTENT//__ENABLED_EXTENSIONS__/$ENABLED_EXTENSIONS_DCONF}"
+    DCONF_CONTENT="${DCONF_CONTENT//__WALLPAPER_PATH__/$wallpaper_PATH}"
+    printf '%s\n' "$DCONF_CONTENT" > "$DCONF_TMP"
+    if ! load_dconf_file "$DCONF_TMP"; then
+        log_warn "Nie udało się załadować ustawień dconf." "Failed to load dconf settings."
+    fi
+    rm -f "$DCONF_TMP"
 fi
 
 show_progress 6 $TOTAL_STEPS "$MSG_OPTIMIZE"
