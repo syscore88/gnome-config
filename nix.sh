@@ -508,9 +508,9 @@ accent-color='purple'
 clock-show-seconds=true
 clock-show-weekday=true
 color-scheme='prefer-dark'
-cursor-theme='ciemny'
-gtk-theme='ciemny'
-icon-theme='spox'
+cursor-theme='Ciemny'
+gtk-theme='Ciemny'
+icon-theme='Spox'
 toolkit-accessibility=false
 
 [org/gnome/desktop/wm/preferences]
